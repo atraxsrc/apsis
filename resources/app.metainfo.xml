@@ -78,6 +78,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.7.2" date="2026-12-08">
+      <url type="details">https://github.com/atraxsrc/apsis/releases/tag/v0.7.2</url>
+      <description>
+        <p>The percent and the time left show again while a snapshot is created or restored with rsync 3.5, as on Pop!_OS 26.04. Pop!_OS 26.04 is now listed as supported, and two dependencies get security fixes.</p>
+      </description>
+    </release>
     <release version="0.7.1" date="2026-11-02">
       <url type="details">https://github.com/atraxsrc/apsis/releases/tag/v0.7.1</url>
       <description>

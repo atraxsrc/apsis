@@ -4,7 +4,13 @@ All notable changes to Apsis are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.2] - 2026-12-08
+
+### Changed
+
+- **Pop!_OS 26.04 is supported.** Snapshots work there; a full restore hasn't been tried on
+  26.04 yet. The release upgrade from 24.04 can uninstall Apsis: install the .deb again, as
+  "Upgrading Pop!_OS" in TROUBLESHOOTING.md says.
 
 ### Fixed
 
@@ -514,6 +520,7 @@ First release.
   password every time.
 - App and symbolic icons, AppStream metainfo, desktop entries, `just install` / `just uninstall`.
 
+[0.7.2]: https://github.com/atraxsrc/apsis/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/atraxsrc/apsis/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/atraxsrc/apsis/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/atraxsrc/apsis/compare/v0.6.2...v0.6.3
