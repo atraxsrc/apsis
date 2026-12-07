@@ -30,8 +30,9 @@ impl Progress {
 }
 
 /// rsync's `--info=progress2` line: `bytes percent% rate time [(xfr#N, to-chk=A/B)]`, e.g.
-/// `  50,883,584  42%   11.72MB/s    0:00:05`. On a plain line the time is what rsync thinks is
-/// left; on a line that ends a file (`(xfr#...)`) it is the time taken so far (checked with
+/// `  50,883,584  42%   11.72MB/s    0:00:05`. rsync 3.5.2 writes the bytes with a unit
+/// (`50,883,584B`), 3.2.7 without; both are read. On a plain line the time is what rsync thinks
+/// is left; on a line that ends a file (`(xfr#...)`) it is the time taken so far (checked with
 /// rsync 3.2.7: it counts up there), so the time left is worked out from it and the percent.
 /// `None` for any other text (file names with `-v`, `sending incremental file list`...).
 #[must_use]
@@ -39,7 +40,8 @@ pub fn parse_rsync(segment: &str) -> Option<Progress> {
     let text = segment.trim();
     let mut tokens = text.split_whitespace();
     let bytes = tokens.next()?;
-    if !bytes.bytes().all(|b| b.is_ascii_digit() || b == b',') {
+    let bytes = bytes.strip_suffix('B').unwrap_or(bytes);
+    if bytes.is_empty() || !bytes.bytes().all(|b| b.is_ascii_digit() || b == b',') {
         return None;
     }
     let percent = parse_percent(tokens.next()?.strip_suffix('%')?)?;
@@ -393,7 +395,14 @@ mod tests {
         assert_eq!(p.eta_seconds, Some(0));
         let p = parse_rsync("  32,768   0%    0.00kB/s    0:00:00 (xfr#1, to-chk=3/4)").unwrap();
         assert_eq!((p.percent, p.eta_seconds), (Some(0.0), None));
+        // rsync 3.5.2 writes the bytes with a unit.
+        let p = parse_rsync("         32,768B  10%       0B/s    0:00:00  ").unwrap();
+        assert_eq!((p.percent, p.eta_seconds), (Some(10.0), Some(0)));
+        let p =
+            parse_rsync("     62,000,000B 100%    674MB/s    0:00:00 (xfr#1, to-chk=0/2)").unwrap();
+        assert_eq!((p.percent, p.eta_seconds), (Some(100.0), Some(0)));
         for other in [
+            "B 5% 1MB/s 0:00:01",
             "sending incremental file list",
             "etc/hosts",
             "APSIS >f+++++++++ 12 etc/hosts",

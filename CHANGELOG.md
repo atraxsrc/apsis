@@ -4,6 +4,18 @@ All notable changes to Apsis are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Progress with rsync 3.5.** rsync 3.5.2 (as on Pop!_OS 26.04) writes its progress line
+  with a unit on the bytes, which Apsis didn't read, so the percent and the time left stayed
+  empty while a snapshot was created or restored. Both forms are read now.
+
+### Security
+
+- serde_json 1.0.157 and url 2.5.9 (RUSTSEC-2026-0650, RUSTSEC-2026-0649, RUSTSEC-2026-0592).
+
 ## [0.7.1] - 2026-11-02
 
 ### Changed

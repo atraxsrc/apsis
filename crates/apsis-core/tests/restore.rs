@@ -1444,7 +1444,8 @@ fn real_output_without_a_readable_size_refuses() {
     let stats = String::from_utf8(output.stdout).unwrap();
     assert!(space::dry_run_size(&stats).is_ok_and(|size| size > 128 << 20));
 
-    // Human-readable: "134.22M bytes" (128 MiB, in units of 1000) isn't a count.
+    // Human-readable: "134.22M bytes" with rsync 3.2.7, "134M bytes" with 3.5.2 (128 MiB, in
+    // units of 1000) isn't a count.
     for arg in &mut dry {
         if arg == "--no-human-readable" {
             *arg = "--human-readable".into();
@@ -1454,7 +1455,9 @@ fn real_output_without_a_readable_size_refuses() {
     assert!(output.status.success(), "{}", text(&output));
     let stats = String::from_utf8(output.stdout).unwrap();
     assert!(
-        stats.contains("Total transferred file size: 134.22M bytes"),
+        ["134.22M bytes", "134M bytes"]
+            .iter()
+            .any(|size| stats.contains(&format!("Total transferred file size: {size}"))),
         "{stats}"
     );
     assert_eq!(space::transfer_size(&stats), None, "{stats}");
