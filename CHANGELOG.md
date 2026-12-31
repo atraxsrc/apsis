@@ -4,7 +4,7 @@ All notable changes to Apsis are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.3] - 2026-12-31
 
 ### Changed
 
@@ -537,6 +537,7 @@ First release.
   password every time.
 - App and symbolic icons, AppStream metainfo, desktop entries, `just install` / `just uninstall`.
 
+[0.7.3]: https://github.com/atraxsrc/apsis/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/atraxsrc/apsis/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/atraxsrc/apsis/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/atraxsrc/apsis/compare/v0.6.3...v0.7.0

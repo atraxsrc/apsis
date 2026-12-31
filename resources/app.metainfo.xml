@@ -78,6 +78,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.7.3" date="2026-12-31">
+      <url type="details">https://github.com/atraxsrc/apsis/releases/tag/v0.7.3</url>
+      <description>
+        <p>A left click selects a snapshot again. A snapshot that won't fit on the backup disk isn't started, and the window says how much space it needs. If the disk fills up during a copy, the error says so.</p>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-08">
       <url type="details">https://github.com/atraxsrc/apsis/releases/tag/v0.7.2</url>
       <description>
