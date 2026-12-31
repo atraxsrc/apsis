@@ -1,8 +1,8 @@
 name: Release
 
 # On a pushed v* tag: build the .deb (Ubuntu 24.04 / Pop!_OS 24.04, amd64) and attach it to
-# that tag's GitHub release. If the release doesn't exist yet, a draft is made for it, so the
-# notes (the CHANGELOG section) can be filled in before publishing.
+# that tag's GitHub release. If the release doesn't exist yet, a draft is made for it with the
+# version's CHANGELOG section as its notes, to read over and publish.
 on:
   push:
     tags: ['v*']
@@ -43,7 +43,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          # From below the version's heading to the next one, without the blank lines on top.
+          awk -v heading="## [${TAG#v}]" '
+            index($0, "## [") == 1 { on = index($0, heading) == 1; next }
+            on && (NF || text) { print; text = 1 }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          [ -s "$RUNNER_TEMP/notes.md" ] || echo "See CHANGELOG.md." > "$RUNNER_TEMP/notes.md"
           gh release view "$TAG" >/dev/null 2>&1 ||
             gh release create "$TAG" --draft --verify-tag --title "Apsis ${TAG#v}" \
-              --notes "See CHANGELOG.md."
+              --notes-file "$RUNNER_TEMP/notes.md"
           gh release upload "$TAG" target/debian/*.deb --clobber
