@@ -818,7 +818,8 @@ fn failed_rsync_leaves_no_snapshot_behind() {
         let backend = NativeRsync::new(config(&lab, false), FailingRsync).with_clock(clock());
         let error = backend.create("doomed").unwrap_err();
         assert!(
-            matches!(&error, Error::Native(m) if m.contains("code 11") && m.contains("No space")),
+            matches!(&error, Error::BackupFull { reason }
+                if reason.contains("code 11") && reason.contains("No space")),
             "{kind}: {error:?}"
         );
         assert!(!lab.repo.join("timeshift/apsis-staging").exists(), "{kind}");
@@ -1724,6 +1725,167 @@ fn stop_kills_what_ignores_sigterm_after_the_grace_period() {
         assert!(took >= grace, "{kind}: ended before SIGKILL ({took:?})");
         assert!(took < Duration::from_secs(10), "{kind}: {took:?}");
         assert!(!lab.repo.join("timeshift/apsis-staging").exists(), "{kind}");
+    }
+}
+
+/// 3 GiB long with a few bytes at its end: what `--sparse` writes of it is next to nothing.
+fn sparse_file(path: &Path) {
+    use std::os::unix::fs::FileExt;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = File::create(path).unwrap();
+    file.write_all_at(b"end", (3 << 30) - 3).unwrap();
+}
+
+fn assert_nothing_left(lab: &Lab) {
+    let kind = lab.kind;
+    assert!(!lab.repo.join("timeshift/apsis-staging").exists(), "{kind}");
+    let snapshots = fs::read_dir(lab.repo.join("timeshift/snapshots")).unwrap();
+    assert_eq!(snapshots.count(), 0, "{kind}");
+}
+
+#[test]
+fn a_create_that_doesnt_fit_is_refused_before_it_copies() {
+    for lab in labs("no-space") {
+        let kind = lab.kind;
+        populate(&lab.source);
+        write(&lab.source.join("etc/big"), &"x".repeat(5_000_000));
+        // A leftover goes first: its space counts.
+        fs::create_dir_all(lab.repo.join("timeshift/apsis-staging").join(THIRD)).unwrap();
+        let staging = lab.repo.join("timeshift/apsis-staging").join(THIRD);
+        let (backend, log) = backend(&lab, false);
+        let backend = backend.with_space_check(move || {
+            assert!(!staging.exists(), "measured before the leftovers went");
+            Some(1 << 30)
+        });
+        let error = backend.create("too big").unwrap_err();
+        // The files and 1 GiB.
+        assert!(
+            matches!(&error, Error::BackupSpace { needs, free }
+                if *free == 1 << 30 && (5_000_000..5_001_000).contains(&(needs - (1 << 30)))),
+            "{kind}: {error:?}"
+        );
+        assert_nothing_left(&lab);
+        let log = log.lock().unwrap();
+        let runs: Vec<_> = log.iter().filter(|l| l.starts_with("running ")).collect();
+        assert!(
+            runs.len() == 1 && runs[0].contains("--dry-run"),
+            "{kind}: {runs:?}"
+        );
+    }
+}
+
+/// What's hard-linked to the last snapshot and the holes of a sparse file take no space, so
+/// they don't refuse a create.
+#[test]
+fn a_create_that_fits_is_measured_and_made() {
+    for lab in labs("space-ok") {
+        let kind = lab.kind;
+        populate(&lab.source);
+        write(&lab.source.join("etc/big"), &"x".repeat(5_000_000));
+        // A name rsync escapes when it prints it.
+        sparse_file(&lab.source.join("var/disk\nimage"));
+        let (backend, log) = backend(&lab, false);
+        let backend = backend.with_space_check(|| Some((1 << 30) + 6_000_000));
+        backend.create("first").unwrap();
+        backend.create("second").unwrap();
+        assert_eq!(names(&backend), [FIRST, SECOND], "{kind}");
+        assert!(
+            localhost(&lab, SECOND).join("var/disk\nimage").exists(),
+            "{kind}"
+        );
+        let log = log.lock().unwrap();
+        let needs: Vec<u64> = log
+            .iter()
+            .filter_map(|l| l.strip_prefix("the snapshot needs "))
+            .map(|l| l.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert!(
+            needs.len() == 2 && needs[0] > (1 << 30) + 5_000_000 && needs[1] < (1 << 30) + 100_000,
+            "{kind}: {needs:?}"
+        );
+    }
+}
+
+/// A dry run that fails, or free space that can't be read, is no reason to go without a
+/// snapshot.
+#[test]
+fn a_size_that_cant_be_measured_doesnt_stop_a_create() {
+    for lab in labs("space-unknown") {
+        let kind = lab.kind;
+        populate(&lab.source);
+        let real = r#"for a; do [ "$a" = --dry-run ] && { echo broken >&2; exit 12; }; done
+exec /usr/bin/rsync "$@""#;
+        let path = fake_rsync(&lab, real);
+        let log: Log = Arc::default();
+        let sink = Arc::clone(&log);
+        let broken = NativeRsync::new(config(&lab, false), QuietRunner::new(path))
+            .with_clock(clock())
+            .with_log(move |line| sink.lock().unwrap().push(line.to_owned()))
+            .with_space_check(|| Some(0));
+        broken.create("unmeasured").unwrap();
+        assert_eq!(names(&broken), [FIRST], "{kind}");
+        assert!(
+            log.lock().unwrap().iter().any(|l| l.contains("broken")),
+            "{kind}"
+        );
+    }
+    for lab in labs("free-unknown") {
+        populate(&lab.source);
+        let (backend, _) = backend(&lab, false);
+        let backend = backend.with_space_check(|| None);
+        backend.create("no statvfs").unwrap();
+        assert_eq!(names(&backend), [FIRST], "{}", lab.kind);
+    }
+}
+
+/// rsync can end with code 10 and a broken pipe, and not a word about space (seen with 3.5.2).
+/// The free space says it then, and the end of its log is kept.
+#[test]
+fn a_disk_that_fills_up_is_named_and_rsyncs_log_is_kept() {
+    let script = r#"for a; do case "$a" in
+  --dry-run) echo "Total transferred file size: 10 bytes"; exit 0;;
+  --log-file=*) log=${a#--log-file=};;
+esac; done
+i=0; while [ $i -lt 50 ]; do i=$((i+1)); echo "line $i"; done > "$log"
+echo "rsync: [sender] write error: Broken pipe (32)" >&2
+exit 10"#;
+    for (after, full) in [(0, true), (50 << 30, false)] {
+        for lab in labs("disk-full") {
+            let kind = lab.kind;
+            populate(&lab.source);
+            let log: Log = Arc::default();
+            let sink = Arc::clone(&log);
+            let calls = AtomicI64::new(0);
+            let backend = NativeRsync::new(
+                config(&lab, false),
+                QuietRunner::new(fake_rsync(&lab, script)),
+            )
+            .with_clock(clock())
+            .with_log(move |line| sink.lock().unwrap().push(line.to_owned()))
+            .with_space_check(move || {
+                // Enough before the copy, `after` once it failed.
+                let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                Some(if first { 50 << 30 } else { after })
+            });
+            let error = backend.create("fills up").unwrap_err();
+            let said = |text: &str| text.contains("code 10") && text.contains("Broken pipe");
+            match &error {
+                Error::BackupFull { reason } => assert!(full && said(reason), "{kind}: {reason}"),
+                Error::Native(reason) => assert!(!full && said(reason), "{kind}: {reason}"),
+                other => panic!("{kind}: {other:?}"),
+            }
+            assert_nothing_left(&lab);
+            let log = log.lock().unwrap().join("\n");
+            assert!(
+                log.contains(&format!("failed with {after} bytes free")),
+                "{log}"
+            );
+            assert!(
+                log.contains("line 31\n") && log.contains("line 50"),
+                "{log}"
+            );
+            assert!(!log.contains("line 30\n"), "only the end: {log}");
+        }
     }
 }
 

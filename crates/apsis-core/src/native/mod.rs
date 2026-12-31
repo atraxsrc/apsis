@@ -27,6 +27,7 @@
 
 mod cancel;
 pub mod distro;
+mod estimate;
 pub mod exclude;
 pub mod info;
 pub mod prune;
@@ -35,7 +36,7 @@ pub(crate) mod runner;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,6 +51,7 @@ use crate::backend::Backend;
 use crate::error::{Error, Result};
 use crate::model::{Mode, Snapshot, SnapshotList, Tag, parse_snapshot_name};
 use crate::progress::{CreateProgress, Progress, parse_rsync};
+use crate::restore::space::create_needs;
 use crate::runner::{Runner, validate_comment};
 use crate::usage::mounts_under;
 
@@ -84,6 +86,13 @@ const SYMLINK_TAGS: [Tag; 6] = [
 /// vanished while copying) are normal on a running system. Timeshift doesn't check the exit
 /// code at all, only that rsync reported a total size (`Main.vala:1577-1581`).
 const RSYNC_OK_CODES: [i32; 3] = [0, 23, 24];
+/// With less than this free on the backup disk, a create that failed ran out of space, whether
+/// or not rsync's own message says so.
+const FULL_BELOW: u64 = 100 << 20;
+/// How much of `rsync-log`'s end goes to the log when a create fails: lines, and at most this
+/// many bytes of them.
+const LOG_TAIL_LINES: usize = 20;
+const LOG_TAIL_BYTES: u64 = 16 << 10;
 
 /// What the native backend works with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +124,7 @@ pub struct NativeRsync<R> {
     progress: Box<dyn Fn(Progress) + Send + Sync>,
     named: Box<dyn Fn(&str) + Send + Sync>,
     mountinfo: Box<dyn Fn() -> io::Result<String> + Send + Sync>,
+    free: Option<Box<dyn Fn() -> Option<u64> + Send + Sync>>,
     cancel: Arc<Cancel>,
 }
 
@@ -132,8 +142,21 @@ impl<R: Runner> NativeRsync<R> {
             progress: Box::new(|_| {}),
             named: Box::new(|_| {}),
             mountinfo: Box::new(|| fs::read_to_string(MOUNTINFO)),
+            free: None,
             cancel: Cancel::new(),
         }
+    }
+
+    /// Checks a create against the space `free` says the backup disk has (bytes, `None` if it
+    /// can't tell): measured with a dry run and refused before anything is copied. Without
+    /// this, a create starts whatever the disk has.
+    #[must_use]
+    pub fn with_space_check(
+        mut self,
+        free: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.free = Some(Box::new(free));
+        self
     }
 
     /// A create stops when `cancel` is asked to (see [`Cancel`]).
@@ -354,6 +377,7 @@ impl<R: Runner> NativeRsync<R> {
     /// Everything that happens inside the staging folder.
     fn build(&self, plan: &CreatePlan) -> Result<()> {
         write_synced(&plan.staging.join(EXCLUDE_FILE), &plan.exclude)?;
+        self.check_space(plan)?;
         (self.log)(&format!("running {}", shell_words(&plan.argv)));
         let mut tracker = CreateProgress::new();
         let output = self.runner.run_cancellable(
@@ -383,12 +407,13 @@ impl<R: Runner> NativeRsync<R> {
         let code = output.code.unwrap_or(-1);
         let stderr = output.stderr.trim();
         if !RSYNC_OK_CODES.contains(&code) {
-            return Err(Error::Native(format!(
+            let reason = format!(
                 "rsync exited with {}: {stderr}",
                 output
                     .code
                     .map_or("a signal".to_owned(), |c| format!("code {c}"))
-            )));
+            );
+            return Err(self.copy_failed(plan, reason));
         }
         if code != 0 {
             (self.log)(&format!("rsync exited with code {code} (kept): {stderr}"));
@@ -408,6 +433,74 @@ impl<R: Runner> NativeRsync<R> {
             ..plan.info.clone()
         };
         write_synced(&plan.staging.join(INFO_FILE), &info.to_text())
+    }
+
+    /// Refuses a create that wouldn't fit ([`NativeRsync::with_space_check`]): what a dry run
+    /// says it would add, and 1 GiB, must be free. Runs once the leftovers are gone, so their
+    /// space counts. A size that can't be measured doesn't stop the create: it goes to the log,
+    /// and the copy finds out.
+    fn check_space(&self, plan: &CreatePlan) -> Result<()> {
+        let Some(free) = &self.free else {
+            return Ok(());
+        };
+        let argv = dry_run_argv(&plan.argv, &plan.staging.join(EXCLUDE_FILE));
+        (self.log)(&format!("running {}", shell_words(&argv)));
+        let mut estimate = estimate::Estimate::new(&self.config.source);
+        let output = self.runner.run_cancellable(
+            &argv,
+            &mut |segment| {
+                estimate.read(segment);
+                false
+            },
+            &self.cancel,
+        );
+        let output = match output {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                return Err(Error::Stopped);
+            }
+            other => other?,
+        };
+        if self.cancel.is_stopping() {
+            return Err(Error::Stopped);
+        }
+        let measured = output.code.is_some_and(|c| RSYNC_OK_CODES.contains(&c));
+        let Some(bytes) = estimate.bytes().filter(|_| measured) else {
+            (self.log)(&format!(
+                "couldn't measure the snapshot, going on without the space check: {}",
+                output.stderr.trim()
+            ));
+            return Ok(());
+        };
+        let Some(free) = free() else {
+            (self.log)("couldn't read the free space, going on without the space check");
+            return Ok(());
+        };
+        let needs = create_needs(bytes);
+        (self.log)(&format!(
+            "the snapshot needs {needs} bytes, {free} are free"
+        ));
+        if free < needs {
+            return Err(Error::BackupSpace { needs, free });
+        }
+        Ok(())
+    }
+
+    /// The error for a copy rsync gave up on, after writing to the log what's gone once the
+    /// staging folder is: the free space and the end of rsync's own log.
+    fn copy_failed(&self, plan: &CreatePlan, reason: String) -> Error {
+        let free = self.free.as_ref().and_then(|free| free());
+        if let Some(free) = free {
+            (self.log)(&format!("rsync failed with {free} bytes free"));
+        }
+        match log_tail(&plan.staging.join(RSYNC_LOG_FILE)) {
+            Ok(tail) => (self.log)(&format!("the end of {RSYNC_LOG_FILE}:\n{tail}")),
+            Err(error) => (self.log)(&format!("couldn't read {RSYNC_LOG_FILE}: {error}")),
+        }
+        if reason.contains("No space left on device") || free.is_some_and(|f| f < FULL_BELOW) {
+            Error::BackupFull { reason }
+        } else {
+            Error::Native(reason)
+        }
     }
 
     /// Deletes the snapshot `name`, as root, and only it:
@@ -945,6 +1038,19 @@ pub fn dry_run_argv(argv: &[OsString], exclude_file: &Path) -> Vec<OsString> {
         .collect();
     dry.extend(["--dry-run", "--no-human-readable"].map(OsString::from));
     dry
+}
+
+/// The last [`LOG_TAIL_LINES`] lines of the log at `path`, reading only its end: it has a line
+/// per file.
+fn log_tail(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let from = file.metadata()?.len().saturating_sub(LOG_TAIL_BYTES);
+    file.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    file.take(LOG_TAIL_BYTES).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    Ok(lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n"))
 }
 
 /// The last `total size is N  speedup is X` in rsync's output (Timeshift's `TotalSize` regex,

@@ -7,6 +7,8 @@ What the messages mean, what to do about them, upgrading from older versions and
 | Backup disk not connected | plug it in; Apsis notices and lists again |
 | the list fails with a `mount` error that says the disk is already mounted (on `/media/...`) | the desktop opened the backup disk by itself: unmount it in Files (unmount, don't eject), then Refresh |
 | can't hold snapshots: it's encrypted or a container | encrypted backup disks aren't supported yet; pick a plain one |
+| Create failed: not enough space on the backup disk | nothing was copied. Delete old snapshots, or exclude large folders in Settings (build folders, disk images, downloads) |
+| Create failed: the backup disk is full | the disk filled up during the copy; the unfinished snapshot was removed. Make room as above |
 | No backup disk chosen | Settings → Location |
 | Apsis needs apsis-helper | reinstall the .deb, or `sudo just install` |
 | apt stops with "apsis: an Apsis job is running; try again when it has finished" | a snapshot, a delete, a restore's preparation or a settings save is running: let it finish (or stop it), then run apt again. The package is as it was |

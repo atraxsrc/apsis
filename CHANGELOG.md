@@ -6,10 +6,20 @@ All notable changes to Apsis are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A snapshot that won't fit isn't started.** Create measures the snapshot first and, when
+  the backup disk is short, says how much it needs and how much is free. Measuring reads the
+  file list once more, so the copy starts a little later. Large snapshots used to run until
+  the disk was full and then fail with rsync's own errors.
+
 ### Fixed
 
 - **A left click selects a snapshot again.** Since 0.7.0 only the narrow edges of a row
   reacted to it, so Delete and Restore could look switched off.
+- A create that fails because the backup disk filled up says so. For any failed copy the
+  journal keeps the free space and the end of rsync's log, which used to be deleted with the
+  unfinished snapshot.
 
 ## [0.7.2] - 2026-12-08
 

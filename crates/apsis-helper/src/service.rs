@@ -489,7 +489,10 @@ impl Helper {
                 let backend = backend
                     .with_cancel(cancel)
                     .with_named(move |name| named.named(name))
-                    .with_progress(move |p| progress.progress(&p));
+                    .with_progress(move |p| progress.progress(&p))
+                    .with_space_check(|| {
+                        usage::of_mount_point(Path::new(native::MOUNT_POINT)).map(|u| u.free)
+                    });
                 backend
                     .create(&comment)
                     .map(|()| String::new())

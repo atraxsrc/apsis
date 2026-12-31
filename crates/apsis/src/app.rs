@@ -362,6 +362,16 @@ pub enum CliError {
     DiskRemoved {
         reason: String,
     },
+    /// The helper refused a create that wouldn't fit on the backup disk (sizes in bytes).
+    /// Nothing was copied.
+    BackupSpace {
+        needs: u64,
+        free: u64,
+    },
+    /// The backup disk filled up while a create copied; `reason` is how rsync ended.
+    BackupFull {
+        reason: String,
+    },
     /// A create was stopped; what it had copied is gone.
     Stopped,
     /// A delete of several stopped at `failed` (`reason` says why): `deleted` are gone,
@@ -393,6 +403,8 @@ impl From<apsis_core::Error> for CliError {
             apsis_core::Error::DeviceNotFound { device } => Self::DeviceNotFound { device },
             apsis_core::Error::Busy => Self::Busy,
             apsis_core::Error::DeviceRemoved { reason, .. } => Self::DiskRemoved { reason },
+            apsis_core::Error::BackupSpace { needs, free } => Self::BackupSpace { needs, free },
+            apsis_core::Error::BackupFull { reason } => Self::BackupFull { reason },
             apsis_core::Error::Stopped => Self::Stopped,
             // The helper's own words (or what the bus said), without the crate's
             // `apsis-helper: ` prefix: the status line, the tooltip and the dialogs show
@@ -2591,8 +2603,15 @@ impl AppModel {
         }
         let ran = match &result {
             // A failed create or delete may have left something (a staging folder, a partly
-            // deleted snapshot); a stopped one leaves nothing, but the disk has changed.
-            Ok(()) | Err(CliError::Other(_) | CliError::Stopped) => true,
+            // deleted snapshot); a stopped one leaves nothing, but the disk has changed. One
+            // that didn't fit removed the leftovers first.
+            Ok(())
+            | Err(
+                CliError::Other(_)
+                | CliError::Stopped
+                | CliError::BackupSpace { .. }
+                | CliError::BackupFull { .. },
+            ) => true,
             // Whatever was deleted before it stopped changed the list.
             Err(CliError::DeleteManyStopped {
                 deleted, reason, ..
@@ -2633,6 +2652,10 @@ impl AppModel {
                 };
                 Status::Error(line, Some(reason))
             }
+            (Operation::Create(_), Err(CliError::BackupFull { reason })) => Status::Error(
+                fl!("create-failed", reason = fl!("backup-full")),
+                Some(reason),
+            ),
             (Operation::Create(_), Err(error)) => {
                 Status::Error(fl!("create-failed", reason = self.error_text(&error)), None)
             }
@@ -3286,6 +3309,14 @@ fn error_summary(error: &CliError, known_uuid: Option<&str>) -> String {
         CliError::DeviceNotFound { device } => disk_missing(device, known_uuid),
         CliError::Busy => fl!("busy-background"),
         CliError::DiskRemoved { reason } => format!("{}: {reason}", fl!("disk-removed")),
+        CliError::BackupSpace { needs, free } => {
+            fl!(
+                "backup-space",
+                needs = fmt::size(*needs),
+                free = fmt::size(*free)
+            )
+        }
+        CliError::BackupFull { .. } => fl!("backup-full"),
         CliError::Stopped => fl!("create-stopped"),
         CliError::DeleteManyStopped { failed, reason, .. } => fl!(
             "delete-many-stopped",

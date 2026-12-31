@@ -11,13 +11,16 @@ use super::refusal::Refusal;
 /// What must stay free on top of what's copied.
 const GIB: u64 = 1 << 30;
 
+/// How the line [`transfer_size`] reads starts.
+pub(crate) const TRANSFER_SIZE: &str = "Total transferred file size: ";
+
 /// "Total transferred file size" in rsync's `--stats` output, in bytes: what a run would
 /// copy. `None` if the line isn't there or isn't a plain byte count.
 #[must_use]
 pub fn transfer_size(stats: &str) -> Option<u64> {
     let number = stats
         .lines()
-        .find_map(|line| line.strip_prefix("Total transferred file size: "))?
+        .find_map(|line| line.strip_prefix(TRANSFER_SIZE))?
         .strip_suffix(" bytes")?;
     // rsync groups the digits with commas. Anything else (`1.23M` with `-h`) isn't a count.
     if !number.bytes().all(|b| b.is_ascii_digit() || b == b',') {
@@ -41,6 +44,14 @@ pub fn dry_run_size(stats: &str) -> Result<u64, Refusal> {
 #[must_use]
 pub fn backup_needs(transfer: u64) -> u64 {
     transfer.saturating_add(GIB)
+}
+
+/// What the backup disk must have free for a create measured at `transfer` bytes: that and
+/// 1 GiB, or 2% of it if that's more. The copy takes more than the files add up to (blocks,
+/// folders, what changed since the measuring), and that grows with the snapshot.
+#[must_use]
+pub(crate) fn create_needs(transfer: u64) -> u64 {
+    transfer.saturating_add(GIB.max(transfer / 50))
 }
 
 /// What a partition the restore writes to (`/`, or a separate `/home` being restored) must
@@ -187,6 +198,14 @@ total size is 1,236,567  speedup is 6,908.20 (DRY RUN)
         assert_eq!(backup_needs(0), 1_073_741_824);
         assert_eq!(backup_needs(14_000_000_000), 15_073_741_824);
         assert_eq!(backup_needs(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn a_create_needs_two_percent_more_once_that_passes_one_gib() {
+        assert_eq!(create_needs(0), GIB);
+        assert_eq!(create_needs(50 * GIB), 51 * GIB);
+        assert_eq!(create_needs(300_000_000_000), 306_000_000_000);
+        assert_eq!(create_needs(u64::MAX), u64::MAX);
     }
 
     #[test]

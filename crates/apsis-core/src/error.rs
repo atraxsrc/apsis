@@ -34,6 +34,13 @@ pub enum Error {
     /// gone). `reason` is what failed because of it (rsync's I/O error, usually).
     #[error("backup disk removed: {reason}")]
     DeviceRemoved { device: String, reason: String },
+    /// A create that wouldn't fit on the backup disk, refused before it copied anything.
+    /// `needs` is what it would add and 1 GiB, `free` what the disk has, in bytes.
+    #[error("not enough space on the backup disk: needs {needs} bytes, {free} free")]
+    BackupSpace { needs: u64, free: u64 },
+    /// The backup disk filled up while a create copied. `reason` is how rsync ended.
+    #[error("the backup disk is full: {reason}")]
+    BackupFull { reason: String },
     /// A create was stopped (`Stop`); what it had copied is gone.
     #[error("stopped")]
     Stopped,

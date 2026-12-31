@@ -303,6 +303,10 @@ const DEVICE_NOT_FOUND_HEADER: &str = "backup device not found: ";
 const INVALID_INPUT_HEADER: &str = "refused: ";
 /// An encoded [`Error::DeviceRemoved`]: `<device>: <reason>` follows.
 const DEVICE_REMOVED_HEADER: &str = "backup disk removed: ";
+/// An encoded [`Error::BackupSpace`]: `needs=<bytes> free=<bytes>` follows.
+const BACKUP_SPACE_HEADER: &str = "backup space: ";
+/// An encoded [`Error::BackupFull`]; the reason follows.
+const BACKUP_FULL_HEADER: &str = "backup disk full: ";
 /// An encoded [`Error::Stopped`].
 const STOPPED: &str = "stopped";
 /// An encoded [`Error::RestoreRefused`]; the refusal's word follows.
@@ -315,8 +319,8 @@ const RESTORE_ARMED: &str = "restore armed";
 const DELETE_MANY_HEADER: &str = "delete stopped: ";
 
 /// An error as one message for the bus (a D-Bus error's text, or `Finished`'s `message`).
-/// [`Error::DeviceNotFound`], [`Error::DeviceRemoved`], [`Error::InvalidInput`],
-/// [`Error::RestoreRefused`], [`Error::RestoreArmed`], [`Error::Stopped`] and
+/// [`Error::DeviceNotFound`], [`Error::DeviceRemoved`], [`Error::BackupSpace`],
+/// [`Error::BackupFull`], [`Error::InvalidInput`], [`Error::RestoreRefused`], [`Error::RestoreArmed`], [`Error::Stopped`] and
 /// [`Error::DeleteManyStopped`] keep their kind, so [`decode_error`] gives them back;
 /// [`Error::Helper`] is its own words, without the `apsis-helper: ` its Display puts in front
 /// for the journal; anything else is its text.
@@ -327,6 +331,10 @@ pub fn encode_error(error: &Error) -> String {
         Error::DeviceRemoved { device, reason } => {
             format!("{DEVICE_REMOVED_HEADER}{device}: {reason}")
         }
+        Error::BackupSpace { needs, free } => {
+            format!("{BACKUP_SPACE_HEADER}needs={needs} free={free}")
+        }
+        Error::BackupFull { reason } => format!("{BACKUP_FULL_HEADER}{reason}"),
         Error::InvalidInput(reason) => format!("{INVALID_INPUT_HEADER}{reason}"),
         Error::RestoreRefused(word) => format!("{RESTORE_REFUSED_HEADER}{word}"),
         Error::RestoreArmed => RESTORE_ARMED.to_owned(),
@@ -368,6 +376,16 @@ pub fn decode_error(message: &str) -> Error {
             reason: reason.to_owned(),
         };
     }
+    if let Some(rest) = message.strip_prefix(BACKUP_SPACE_HEADER)
+        && let Some(space) = decode_backup_space(rest)
+    {
+        return space;
+    }
+    if let Some(reason) = message.strip_prefix(BACKUP_FULL_HEADER) {
+        return Error::BackupFull {
+            reason: reason.to_owned(),
+        };
+    }
     if let Some(reason) = message.strip_prefix(INVALID_INPUT_HEADER) {
         return Error::InvalidInput(reason.to_owned());
     }
@@ -381,6 +399,16 @@ pub fn decode_error(message: &str) -> Error {
         return Error::Stopped;
     }
     Error::Helper(message.to_owned())
+}
+
+/// The numbers after [`BACKUP_SPACE_HEADER`]; `None` if they aren't as [`encode_error`] writes
+/// them (then the whole message is plain text).
+fn decode_backup_space(rest: &str) -> Option<Error> {
+    let (needs, free) = rest.strip_prefix("needs=")?.split_once(" free=")?;
+    Some(Error::BackupSpace {
+        needs: needs.parse().ok()?,
+        free: free.parse().ok()?,
+    })
 }
 
 /// The fields after [`DELETE_MANY_HEADER`]; `None` if they aren't as [`encode_error`] writes
@@ -669,6 +697,37 @@ mod tests {
         assert!(matches!(
             decode_error(&encode_error(&Error::Stopped)),
             Error::Stopped
+        ));
+    }
+
+    #[test]
+    fn a_backup_disk_without_space_survives_the_bus() {
+        let short = Error::BackupSpace {
+            needs: 380_000_000_000,
+            free: 315_769_024_512,
+        };
+        assert_eq!(
+            encode_error(&short),
+            "backup space: needs=380000000000 free=315769024512"
+        );
+        assert!(matches!(
+            decode_error(&encode_error(&short)),
+            Error::BackupSpace {
+                needs: 380_000_000_000,
+                free: 315_769_024_512
+            }
+        ));
+        // Not as the helper writes it: plain text.
+        assert!(matches!(
+            decode_error("backup space: needs=lots free=1"),
+            Error::Helper(_)
+        ));
+        let full = Error::BackupFull {
+            reason: "rsync exited with code 10: Broken pipe".to_owned(),
+        };
+        assert!(matches!(
+            decode_error(&encode_error(&full)),
+            Error::BackupFull { reason } if reason.ends_with("Broken pipe")
         ));
     }
 

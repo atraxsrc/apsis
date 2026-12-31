@@ -1265,6 +1265,54 @@ fn a_disk_removed_mid_job_says_so_with_the_reason_aside() {
 }
 
 #[test]
+fn a_create_that_doesnt_fit_says_what_it_needs() {
+    let mut app = window();
+    app.running = Some(Operation::Create(String::new()));
+    send(
+        &mut app,
+        Message::Finished(
+            Operation::Create(String::new()),
+            Err(CliError::from(apsis_core::Error::BackupSpace {
+                needs: 380 << 30,
+                free: 294 << 30,
+            })),
+        ),
+    );
+    let Some(Status::Error(line, None)) = &app.status else {
+        panic!("{:?}", app.status)
+    };
+    assert!(
+        line.starts_with("Create failed") && line.contains("380") && line.contains("294"),
+        "{line}"
+    );
+    assert!(app.loading, "the leftovers went first: lists again");
+}
+
+#[test]
+fn a_disk_that_filled_up_says_so_with_rsyncs_words_aside() {
+    let mut app = window();
+    app.running = Some(Operation::Create(String::new()));
+    let reason = "rsync exited with code 10: Broken pipe (32)".to_owned();
+    send(
+        &mut app,
+        Message::Finished(
+            Operation::Create(String::new()),
+            Err(CliError::from(apsis_core::Error::BackupFull {
+                reason: reason.clone(),
+            })),
+        ),
+    );
+    assert_eq!(
+        app.status,
+        Some(Status::Error(
+            fl!("create-failed", reason = fl!("backup-full")),
+            Some(reason)
+        ))
+    );
+    assert!(app.loading, "lists again");
+}
+
+#[test]
 fn another_windows_job_shows_here_and_its_end_lists() {
     let mut app = window();
     send(
