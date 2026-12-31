@@ -4,6 +4,13 @@ All notable changes to Apsis are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A left click selects a snapshot again.** Since 0.7.0 only the narrow edges of a row
+  reacted to it, so Delete and Restore could look switched off.
+
 ## [0.7.2] - 2026-12-08
 
 ### Changed

@@ -441,7 +441,10 @@ impl AppModel {
                 .main_window_id()
                 .unwrap_or(cosmic::iced::window::Id::RESERVED),
         );
+        // A mouse area keeps every left press from what's around it (the list button, which
+        // then only gets clicks on its padding), so it selects on that too.
         widget::mouse_area(menu)
+            .on_press(Message::RowClicked(index))
             .on_right_press(Message::RowClicked(index))
             .into()
     }

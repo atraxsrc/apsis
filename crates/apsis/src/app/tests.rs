@@ -1853,7 +1853,17 @@ fn the_popup_shows_a_running_create_as_one_line() {
 
 /// What a click in the middle of each part of `element`, laid out at `size`, sends: which
 /// buttons are clickable, as the window has them. `None` where [`layout`] is skipped.
-fn clicks(mut element: Element<'_, Message>, size: Size) -> Option<Vec<Message>> {
+fn clicks(element: Element<'_, Message>, size: Size) -> Option<Vec<Message>> {
+    clicks_at(element, size, None).map(|sent| sent.into_iter().flatten().collect())
+}
+
+/// What a click at each of `points` sends, per point; without `points`, in the middle of each
+/// part of `element`.
+fn clicks_at(
+    mut element: Element<'_, Message>,
+    size: Size,
+    points: Option<Vec<cosmic::iced::Point>>,
+) -> Option<Vec<Vec<Message>>> {
     use cosmic::iced::core::clipboard::Null;
     use cosmic::iced::core::layout::{Layout, Limits as LayoutLimits};
     use cosmic::iced::core::renderer::Headless;
@@ -1873,15 +1883,19 @@ fn clicks(mut element: Element<'_, Message>, size: Size) -> Option<Vec<Message>>
         element
             .as_widget_mut()
             .layout(&mut tree, &renderer, &LayoutLimits::new(Size::ZERO, size));
-    let mut centres = Vec::new();
-    let mut parts = vec![Layout::new(&node)];
-    while let Some(part) = parts.pop() {
-        centres.push(part.bounds().center());
-        parts.extend(part.children());
-    }
+    let points = points.unwrap_or_else(|| {
+        let mut centres = Vec::new();
+        let mut parts = vec![Layout::new(&node)];
+        while let Some(part) = parts.pop() {
+            centres.push(part.bounds().center());
+            parts.extend(part.children());
+        }
+        centres
+    });
     let viewport = Rectangle::with_size(size);
-    let mut sent = Vec::new();
-    for centre in centres {
+    let mut all = Vec::new();
+    for point in points {
+        let mut sent = Vec::new();
         for event in [
             mouse::Event::ButtonPressed(mouse::Button::Left),
             mouse::Event::ButtonReleased(mouse::Button::Left),
@@ -1891,15 +1905,57 @@ fn clicks(mut element: Element<'_, Message>, size: Size) -> Option<Vec<Message>>
                 &mut tree,
                 &Event::Mouse(event),
                 Layout::new(&node),
-                mouse::Cursor::Available(centre),
+                mouse::Cursor::Available(point),
                 &renderer,
                 &mut Null,
                 &mut shell,
                 &viewport,
             );
         }
+        all.push(sent);
     }
-    Some(sent)
+    Some(all)
+}
+
+/// A left click selects a row wherever it lands on it, its text included: the wrapper that
+/// selects on a right press takes left presses too, and once kept them from the row. One
+/// message per click, or Ctrl+click would select and unselect at once.
+#[test]
+fn a_left_click_anywhere_on_a_row_selects_it_once() {
+    let mut app = window();
+    let mut list = fixture();
+    list.leftovers.clear();
+    list.snapshots.drain(..3);
+    app.on_listed(Ok(list));
+    let size = Size::new(890.0, 700.0);
+    let mut seen = [0; 2];
+    // Down the window in steps smaller than a row's padding, over its whole width.
+    for y in (0..700_u16).step_by(4) {
+        let points = (40..850_u16)
+            .step_by(30)
+            .map(|x| cosmic::iced::Point::new(f32::from(x), f32::from(y)))
+            .collect();
+        let Some(sent) = clicks_at(app.window_view(), size, Some(points)) else {
+            return;
+        };
+        let rows: Vec<Vec<usize>> = sent
+            .iter()
+            .map(|sent| {
+                let row = |m: &Message| match m {
+                    Message::RowClicked(index) => Some(*index),
+                    _ => None,
+                };
+                sent.iter().filter_map(row).collect()
+            })
+            .collect();
+        // One line of the window is one row, or none.
+        assert!(rows.iter().all(|r| *r == rows[0]), "y {y}: {rows:?}");
+        assert!(rows[0].len() <= 1, "y {y}: {rows:?}");
+        if let Some(&row) = rows[0].first() {
+            seen[row] += 1;
+        }
+    }
+    assert!(seen.iter().all(|&lines| lines > 5), "{seen:?}");
 }
 
 /// Settings' Cancel is always clickable and leaves the page, with nothing
